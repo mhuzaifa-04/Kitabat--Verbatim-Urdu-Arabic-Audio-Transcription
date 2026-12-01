@@ -30,7 +30,12 @@ import {
 import { hasDevanagariScript, inspectAndSanitizeScript } from './utils/guardrail';
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
-const CREATOR_LINKEDIN_URL = 'https://www.linkedin.com/in/mhuzaifa-o4';
+const CREATOR_LINKEDIN_URL = 'https://www.linkedin.com/in/mhuzaifa-04';
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+
+function apiUrl(endpoint: string): string {
+  return `${API_BASE_URL}${endpoint}`;
+}
 
 interface UploadApiResponse {
   fileName: string;
@@ -173,7 +178,7 @@ export default function App() {
             : (await auth.currentUser?.getIdToken().catch(() => null)) ??
               cachedIdTokenRef.current;
         if (!token) return;
-        await fetch('/api/files', {
+        await fetch(apiUrl('/api/files'), {
           method: 'DELETE',
           headers: {
             'Content-Type': 'application/json',
@@ -215,7 +220,7 @@ export default function App() {
     signal: AbortSignal
   ): Promise<string> => {
     const authHeaders = await getAuthHeaders();
-    const response = await fetch('/api/transcribe-window', {
+    const response = await fetch(apiUrl('/api/transcribe-window'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -582,7 +587,7 @@ export default function App() {
         reject(new Error('Upload cancelled.'));
       };
 
-      xhr.open('POST', '/api/upload/chunk');
+      xhr.open('POST', apiUrl('/api/upload/chunk'));
       xhr.setRequestHeader('Content-Type', 'application/octet-stream');
       xhr.setRequestHeader('Authorization', authHeaders.Authorization);
       xhr.setRequestHeader('X-Upload-Id', uploadId);
@@ -598,7 +603,7 @@ export default function App() {
     const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB per chunk
     const initAuthHeaders = await getAuthHeaders();
 
-    const initRes = await fetch('/api/upload/init', {
+    const initRes = await fetch(apiUrl('/api/upload/init'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -643,7 +648,7 @@ export default function App() {
       setUploadProgress(99);
 
       const completeAuthHeaders = await getAuthHeaders();
-      const completeRes = await fetch('/api/upload/complete', {
+      const completeRes = await fetch(apiUrl('/api/upload/complete'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -669,7 +674,7 @@ export default function App() {
     } catch (err) {
       const cancelToken =
         (await auth.currentUser?.getIdToken().catch(() => null)) ?? cachedIdTokenRef.current;
-      fetch(`/api/upload/${encodeURIComponent(uploadId)}`, {
+      fetch(apiUrl(`/api/upload/${encodeURIComponent(uploadId)}`), {
         method: 'DELETE',
         headers: cancelToken ? { Authorization: `Bearer ${cancelToken}` } : {},
       }).catch(() => {});
