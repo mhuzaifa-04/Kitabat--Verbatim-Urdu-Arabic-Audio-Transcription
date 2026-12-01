@@ -1,0 +1,327 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user profile and login telemetry for Kitabat.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "loginCount": {
+          "type": "integer",
+          "description": "Total number of authenticated sign-in sessions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "displayName", "photoURL", "role", "loginCount", "createdAt", "lastLoginAt"]
+    },
+    "TranscriptWindowSnapshot": {
+      "title": "TranscriptWindowSnapshot",
+      "description": "Single 10-minute transcribed window snapshot.",
+      "type": "object",
+      "properties": {
+        "index": {
+          "type": "integer"
+        },
+        "startSeconds": {
+          "type": "number"
+        },
+        "endSeconds": {
+          "type": "number"
+        },
+        "paragraphs": {
+          "type": "array"
+        },
+        "hadDevanagari": {
+          "type": "boolean"
+        },
+        "strippedDevanagariCount": {
+          "type": "integer"
+        }
+      },
+      "required": ["index", "startSeconds", "endSeconds", "paragraphs", "hadDevanagari", "strippedDevanagariCount"]
+    },
+    "TranscriptRecord": {
+      "title": "TranscriptRecord",
+      "description": "Text-only verbatim transcript history entry retained for 90 days per user.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fileName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 255
+        },
+        "durationSeconds": {
+          "type": "number"
+        },
+        "sizeBytes": {
+          "type": "number"
+        },
+        "windowCount": {
+          "type": "integer"
+        },
+        "windows": {
+          "type": "array"
+        },
+        "createdAtMs": {
+          "type": "number"
+        },
+        "expiresAtMs": {
+          "type": "number"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "userId",
+        "fileName",
+        "durationSeconds",
+        "sizeBytes",
+        "windowCount",
+        "windows",
+        "createdAtMs",
+        "expiresAtMs",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SiteVisit": {
+      "title": "SiteVisit",
+      "description": "Session-deduplicated page visit event for Admin Panel visit metrics.",
+      "type": "object",
+      "properties": {
+        "visitId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "visitorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["mobile", "desktop"]
+        },
+        "isAuthenticated": {
+          "type": "boolean"
+        },
+        "visitedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["visitId", "visitorId", "userId", "deviceType", "isAuthenticated", "visitedAt"]
+    },
+    "LoginEvent": {
+      "title": "LoginEvent",
+      "description": "Authenticated login session event for Admin Panel login tracking.",
+      "type": "object",
+      "properties": {
+        "eventId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "deviceType": {
+          "type": "string",
+          "enum": ["mobile", "desktop"]
+        },
+        "loggedInAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["eventId", "userId", "email", "displayName", "deviceType", "loggedInAt"]
+    },
+    "AdminGrant": {
+      "title": "AdminGrant",
+      "description": "Explicit admin allowlist record.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "grantedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "grantedAt"]
+    },
+    "FeedbackMessage": {
+      "title": "FeedbackMessage",
+      "description": "User error report or feedback message with admin reply status.",
+      "type": "object",
+      "properties": {
+        "messageId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "userId": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "senderName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100
+        },
+        "senderEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 254
+        },
+        "category": {
+          "type": "string",
+          "enum": ["error", "quality", "feature", "other"]
+        },
+        "message": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 2000
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "resolved"]
+        },
+        "adminReply": {
+          "type": "string",
+          "maxLength": 2000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "repliedAt": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "messageId",
+        "userId",
+        "senderName",
+        "senderEmail",
+        "category",
+        "message",
+        "status",
+        "adminReply",
+        "createdAt",
+        "repliedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Per-user account profiles and login counts. Readable by owner or admin."
+    },
+    "/users/{userId}/transcripts/{transcriptId}": {
+      "schema": { "$ref": "#/entities/TranscriptRecord" },
+      "description": "Strictly isolated per-user transcription text history with 90-day auto-expiry."
+    },
+    "/siteVisits/{visitId}": {
+      "schema": { "$ref": "#/entities/SiteVisit" },
+      "description": "Website visit logs (write-only for visitors, read-only for admin)."
+    },
+    "/loginEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/LoginEvent" },
+      "description": "Authenticated login activity log (create by verified owner, read by admin)."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminGrant" },
+      "description": "Admin role grants managed by the bootstrapped admin."
+    },
+    "/feedbackMessages/{messageId}": {
+      "schema": { "$ref": "#/entities/FeedbackMessage" },
+      "description": "User error reports and feedback messages; readable by sender or admin, editable only by admin."
+    }
+  }
+}

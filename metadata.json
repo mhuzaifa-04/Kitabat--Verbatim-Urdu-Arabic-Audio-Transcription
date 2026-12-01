@@ -1,0 +1,6 @@
+{
+  "name": "Kitabat — Verbatim Urdu & Arabic Audio Transcription",
+  "description": "Large-file verbatim Urdu and Arabic audio transcription studio supporting up to 300 MB audio with windowed processing, strict Perso-Arabic script enforcement, and RTL Nastaliq reading.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,324 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny Catch-All)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Primitives ---
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isVerifiedUser() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'mhuzaifa180.work@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin()
+        || (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidEmail(val) {
+      return val is string && val.size() >= 3 && val.size() <= 254 && val.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    function isValidDeviceType(val) {
+      return val is string && (val == 'mobile' || val == 'desktop');
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'photoURL', 'role', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && data.keys().hasOnly(['uid', 'email', 'displayName', 'photoURL', 'role', 'loginCount', 'createdAt', 'lastLoginAt'])
+        && isValidId(data.uid)
+        && data.uid == userId
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.photoURL is string && data.photoURL.size() <= 500
+        && data.role is string && (data.role == 'user' || data.role == 'admin')
+        && data.loginCount is int && data.loginCount >= 1 && data.loginCount <= 1000000
+        && data.createdAt is timestamp
+        && data.lastLoginAt is timestamp;
+    }
+
+    function isValidTranscriptRecord(data, userId, transcriptId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'fileName', 'durationSeconds', 'sizeBytes',
+          'windowCount', 'windows', 'createdAtMs', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'fileName', 'durationSeconds', 'sizeBytes',
+          'windowCount', 'windows', 'createdAtMs', 'expiresAtMs', 'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == transcriptId
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 255
+        && data.durationSeconds is number && data.durationSeconds >= 0 && data.durationSeconds <= 86400
+        && data.sizeBytes is number && data.sizeBytes >= 0 && data.sizeBytes <= 314572800
+        && data.windowCount is int && data.windowCount >= 1 && data.windowCount <= 150
+        && data.windows is list && data.windows.size() >= 1 && data.windows.size() <= 150
+        && data.windows[0] is map
+        && data.createdAtMs is number && data.createdAtMs > 0
+        && data.expiresAtMs is number && data.expiresAtMs > data.createdAtMs
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSiteVisit(data, visitId) {
+      return data.keys().hasAll(['visitId', 'visitorId', 'userId', 'deviceType', 'isAuthenticated', 'visitedAt'])
+        && data.keys().hasOnly(['visitId', 'visitorId', 'userId', 'deviceType', 'isAuthenticated', 'visitedAt'])
+        && isValidId(data.visitId)
+        && data.visitId == visitId
+        && isValidId(data.visitorId)
+        && data.userId is string && data.userId.size() <= 128
+        && (
+          (data.isAuthenticated == false && data.userId == '')
+          || (data.isAuthenticated == true && isSignedIn() && data.userId == request.auth.uid)
+        )
+        && isValidDeviceType(data.deviceType)
+        && data.isAuthenticated is bool
+        && data.visitedAt is timestamp;
+    }
+
+    function isValidLoginEvent(data, eventId) {
+      return data.keys().hasAll(['eventId', 'userId', 'email', 'displayName', 'deviceType', 'loggedInAt'])
+        && data.keys().hasOnly(['eventId', 'userId', 'email', 'displayName', 'deviceType', 'loggedInAt'])
+        && isValidId(data.eventId)
+        && data.eventId == eventId
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isValidEmail(data.email)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && isValidDeviceType(data.deviceType)
+        && data.loggedInAt is timestamp;
+    }
+
+    function isValidAdminGrant(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'grantedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'grantedAt'])
+        && isValidId(data.uid)
+        && data.uid == adminId
+        && isValidEmail(data.email)
+        && data.grantedAt is timestamp;
+    }
+
+    function isValidFeedbackMessage(data, messageId) {
+      return data.keys().hasAll([
+          'messageId', 'userId', 'senderName', 'senderEmail',
+          'category', 'message', 'status', 'adminReply', 'createdAt', 'repliedAt'
+        ])
+        && data.keys().hasOnly([
+          'messageId', 'userId', 'senderName', 'senderEmail',
+          'category', 'message', 'status', 'adminReply', 'createdAt', 'repliedAt'
+        ])
+        && isValidId(data.messageId)
+        && data.messageId == messageId
+        && data.userId is string && data.userId.size() <= 128
+        && (data.userId == '' || isValidId(data.userId))
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 100
+        && isValidEmail(data.senderEmail)
+        && data.category is string && (
+          data.category == 'error'
+          || data.category == 'quality'
+          || data.category == 'feature'
+          || data.category == 'other'
+        )
+        && data.message is string && data.message.size() >= 5 && data.message.size() <= 2000
+        && data.status is string && (data.status == 'open' || data.status == 'resolved')
+        && data.adminReply is string && data.adminReply.size() <= 2000
+        && data.createdAt is timestamp
+        && (data.repliedAt == null || data.repliedAt is timestamp);
+    }
+
+    // --- Collection Rules ---
+
+    // User Profiles & Login Counts (PII-isolated to owner or admin)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().loginCount == 1
+        && incoming().createdAt == request.time
+        && incoming().lastLoginAt == request.time
+        && (
+          incoming().role == 'user'
+          || (isBootstrappedAdmin() && incoming().role == 'admin')
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && (
+          // Action 1: Admin role management
+          (
+            isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'lastLoginAt'])
+            && incoming().lastLoginAt == request.time
+          )
+          ||
+          // Action 2: Owner recording a new login session
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL', 'loginCount', 'lastLoginAt'])
+            && incoming().role == existing().role
+            && incoming().loginCount == existing().loginCount + 1
+            && incoming().lastLoginAt == request.time
+          )
+          ||
+          // Action 3: Owner syncing profile details without incrementing count
+          (
+            isOwner(userId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'displayName', 'photoURL'])
+            && incoming().role == existing().role
+            && incoming().loginCount == existing().loginCount
+            && incoming().lastLoginAt == existing().lastLoginAt
+          )
+        );
+
+      allow delete: if isValidId(userId) && isAdmin();
+
+      // Separated Per-User 90-Day Transcription History (Master Gate on parent /users/{userId})
+      match /transcripts/{transcriptId} {
+        allow get: if isValidId(userId)
+          && isValidId(transcriptId)
+          && isOwner(userId)
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow list: if isOwner(userId)
+          && resource.data.userId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(transcriptId)
+          && isOwner(userId)
+          && isValidTranscriptRecord(incoming(), userId, transcriptId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(transcriptId)
+          && isOwner(userId)
+          && isValidTranscriptRecord(incoming(), userId, transcriptId)
+          && incoming().diff(existing()).affectedKeys().hasOnly(['windows', 'windowCount', 'updatedAt'])
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().fileName == existing().fileName
+          && incoming().durationSeconds == existing().durationSeconds
+          && incoming().sizeBytes == existing().sizeBytes
+          && incoming().createdAtMs == existing().createdAtMs
+          && incoming().expiresAtMs == existing().expiresAtMs
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow delete: if isValidId(userId)
+          && isValidId(transcriptId)
+          && isOwner(userId);
+      }
+    }
+
+    // Website Visits (Write-once create for analytics; read/list strictly admin-only)
+    match /siteVisits/{visitId} {
+      allow get: if isValidId(visitId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidId(visitId)
+        && isValidSiteVisit(incoming(), visitId)
+        && incoming().visitedAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(visitId) && isAdmin();
+    }
+
+    // Authenticated Login Events (Create by verified owner; read/list strictly admin-only)
+    match /loginEvents/{eventId} {
+      allow get: if isValidId(eventId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(eventId)
+        && isValidLoginEvent(incoming(), eventId)
+        && incoming().loggedInAt == request.time;
+
+      allow update: if false;
+      allow delete: if isValidId(eventId) && isAdmin();
+    }
+
+    // Admin Grants
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || isOwner(adminId));
+      allow list: if isAdmin();
+      allow create, update: if isBootstrappedAdmin()
+        && isValidId(adminId)
+        && isValidAdminGrant(incoming(), adminId)
+        && incoming().grantedAt == request.time;
+      allow delete: if isBootstrappedAdmin() && isValidId(adminId);
+    }
+
+    // User Error Reports & Feedback Messages
+    match /feedbackMessages/{messageId} {
+      allow get: if isValidId(messageId)
+        && (isAdmin() || (isVerifiedUser() && existing().userId == request.auth.uid));
+
+      allow list: if isAdmin()
+        || (isVerifiedUser() && resource.data.userId == request.auth.uid);
+
+      allow create: if isValidId(messageId)
+        && isValidFeedbackMessage(incoming(), messageId)
+        && (incoming().userId == '' || (isVerifiedUser() && incoming().userId == request.auth.uid))
+        && incoming().status == 'open'
+        && incoming().adminReply == ''
+        && incoming().repliedAt == null
+        && incoming().createdAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(messageId)
+        && isValidFeedbackMessage(incoming(), messageId)
+        && isAdmin()
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminReply', 'repliedAt'])
+        && incoming().messageId == existing().messageId
+        && incoming().userId == existing().userId
+        && incoming().senderName == existing().senderName
+        && incoming().senderEmail == existing().senderEmail
+        && incoming().category == existing().category
+        && incoming().message == existing().message
+        && incoming().createdAt == existing().createdAt
+        && (incoming().repliedAt == null || incoming().repliedAt == request.time);
+
+      allow delete: if isValidId(messageId) && isAdmin();
+    }
+  }
+}
