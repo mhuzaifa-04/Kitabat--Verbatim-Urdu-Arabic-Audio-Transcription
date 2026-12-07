@@ -360,19 +360,32 @@ async function sweepExpiredChunkSessions(): Promise<void> {
   }
 }
 
+function normalizeOriginEntry(raw: string): string {
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (!trimmed) return '';
+  const markdownLinkMatch = /\]\((https?:\/\/[^\s)]+)/i.exec(trimmed);
+  const candidate = (markdownLinkMatch?.[1] ?? trimmed).replace(/^\[|\]$/g, '').trim();
+  try {
+    return new URL(candidate).origin;
+  } catch {
+    return candidate.replace(/\/+$/, '');
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
   const allowedOrigins = new Set(
     (process.env.ALLOWED_ORIGIN || '')
       .split(',')
-      .map((origin) => origin.trim().replace(/\/+$/, ''))
+      .map(normalizeOriginEntry)
       .filter(Boolean)
   );
   app.use((req: Request, res: Response, next: NextFunction) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
 
     const requestOrigin =
       typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';

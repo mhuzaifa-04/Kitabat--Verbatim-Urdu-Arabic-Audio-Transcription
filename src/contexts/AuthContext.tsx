@@ -98,6 +98,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       const code = (err as { code?: string })?.code;
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError(null);
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'Your browser blocked the Google Sign-In popup. Please allow popups for this site and try again.'
+        );
       } else {
         setAuthError(
           err instanceof Error ? err.message : 'Google sign-in failed. Please try again.'

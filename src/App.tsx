@@ -31,7 +31,29 @@ import { hasDevanagariScript, inspectAndSanitizeScript } from './utils/guardrail
 
 const PLAYBACK_RATES = [1, 1.25, 1.5, 2];
 const CREATOR_LINKEDIN_URL = 'https://www.linkedin.com/in/mhuzaifa-04';
-const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
+function normalizeApiBaseUrl(raw: string): string {
+  const trimmed = raw.trim().replace(/^['"]|['"]$/g, '');
+  if (!trimmed) return '';
+
+  // Recover clean URL if an env var accidentally contains Markdown link syntax like
+  // "[https://example.com](https://example.com)" or "https://example.com](https://example.com"
+  const markdownLinkMatch = /\]\((https?:\/\/[^\s)]+)/i.exec(trimmed);
+  const candidate = (markdownLinkMatch?.[1] ?? trimmed).replace(/^\[|\]$/g, '').trim();
+
+  try {
+    const parsed = new URL(candidate);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      const normalizedPath = parsed.pathname === '/' ? '' : parsed.pathname.replace(/\/+$/, '');
+      return `${parsed.origin}${normalizedPath}`;
+    }
+  } catch {
+    // Fall back to stripped value if relative
+  }
+
+  return candidate.replace(/\/+$/, '');
+}
+
+const API_BASE_URL = normalizeApiBaseUrl(import.meta.env.VITE_API_BASE_URL || '');
 
 function apiUrl(endpoint: string): string {
   return `${API_BASE_URL}${endpoint}`;
