@@ -375,32 +375,36 @@ function normalizeOriginEntry(raw: string): string {
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
-  const allowedOrigins = new Set(
-    (process.env.ALLOWED_ORIGIN || '')
+  const allowedOrigins = new Set([
+    'https://kitabat-transcriber.vercel.app',
+    'http://localhost:5173',
+    ...(process.env.ALLOWED_ORIGIN || '')
       .split(',')
       .map(normalizeOriginEntry)
-      .filter(Boolean)
-  );
+      .filter(Boolean),
+  ]);
   app.use((req: Request, res: Response, next: NextFunction) => {
-    res.setHeader('X-Content-Type-Options', 'nosniff');
-    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
-    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
-
     const requestOrigin =
       typeof req.headers.origin === 'string' ? req.headers.origin.trim().replace(/\/+$/, '') : '';
     if (requestOrigin && allowedOrigins.has(requestOrigin)) {
       res.setHeader('Access-Control-Allow-Origin', requestOrigin);
       res.setHeader('Vary', 'Origin');
-      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+      res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
       res.setHeader(
         'Access-Control-Allow-Headers',
-        'Content-Type, Authorization, X-Upload-Id, X-Chunk-Index'
+        'Content-Type, Authorization, X-Requested-With, X-Upload-Id, X-Chunk-Index, X-Goog-Upload-Protocol, X-Goog-Upload-Command, X-Goog-Upload-Offset, X-Goog-Upload-Header-Content-Length, X-Goog-Upload-Header-Content-Type'
       );
-      if (req.method === 'OPTIONS') {
-        res.status(204).end();
-        return;
-      }
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+    }
+
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader('Permissions-Policy', 'geolocation=(), camera=(), microphone=()');
+    res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
+
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
     }
     next();
   });
