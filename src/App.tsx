@@ -118,7 +118,13 @@ export default function App() {
   // Abort, upload, and persistence sequencing refs
   const abortControllerRef = useRef<AbortController | null>(null);
   const uploadAbortControllerRef = useRef<AbortController | null>(null);
-  const activeUploadXhrRef = useRef<XMLHttpRequest | null>(null);
+  const activeUploadXhrsRef = useRef<Set<XMLHttpRequest>>(new Set());
+  const abortActiveUploads = useCallback(() => {
+    for (const xhr of activeUploadXhrsRef.current) {
+      xhr.abort();
+    }
+    activeUploadXhrsRef.current.clear();
+  }, []);
   const sessionRef = useRef<AudioFileSession | null>(null);
   const remoteDeletedRef = useRef<boolean>(false);
   const persistChainRef = useRef<Promise<void>>(Promise.resolve());
@@ -228,10 +234,10 @@ export default function App() {
     return () => {
       abortControllerRef.current?.abort();
       uploadAbortControllerRef.current?.abort();
-      activeUploadXhrRef.current?.abort();
+      abortActiveUploads();
       cleanupRemoteAndObjectUrl(sessionRef.current);
     };
-  }, [cleanupRemoteAndObjectUrl]);
+  }, [abortActiveUploads, cleanupRemoteAndObjectUrl]);
 
   const streamSingleWindow = async (
     currentSession: AudioFileSession,
@@ -550,12 +556,80 @@ export default function App() {
   const activeHistoryIdRef = useRef<string>('');
   const activeHistoryCreatedAtRef = useRef<number>(0);
 
+  const uploadSingleRequest = async (
+    file: File,
+    signal: AbortSignal
+  ): Promise<UploadApiResponse> => {
+    const authHeaders = await getAuthHeaders();
+
+    return new Promise((resolve, reject) => {
+      if (signal.aborted) {
+        reject(new Error('Upload cancelled.'));
+        return;
+      }
+
+      const xhr = new XMLHttpRequest();
+      activeUploadXhrsRef.current.add(xhr);
+
+      const onAbort = () => {
+        xhr.abort();
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+
+      xhr.upload.onprogress = (event) => {
+        if (event.lengthComputable && event.total > 0) {
+          const pct = Math.min(94, Math.round((event.loaded / event.total) * 94));
+          setUploadProgress(pct);
+        }
+      };
+
+      xhr.onload = () => {
+        signal.removeEventListener('abort', onAbort);
+        activeUploadXhrsRef.current.delete(xhr);
+        if (xhr.status >= 200 && xhr.status < 300) {
+          try {
+            const parsed = JSON.parse(xhr.responseText) as UploadApiResponse;
+            setUploadProgress(100);
+            resolve(parsed);
+          } catch {
+            reject(new Error('Unexpected upload response from server.'));
+          }
+          return;
+        }
+        try {
+          const errPayload = JSON.parse(xhr.responseText) as { error?: string };
+          reject(new Error(errPayload.error || `Upload failed with status ${xhr.status}`));
+        } catch {
+          reject(new Error(`Upload failed with status ${xhr.status}`));
+        }
+      };
+
+      xhr.onerror = () => {
+        signal.removeEventListener('abort', onAbort);
+        activeUploadXhrsRef.current.delete(xhr);
+        reject(new Error('Network error while uploading audio. Please check your connection and try again.'));
+      };
+
+      xhr.onabort = () => {
+        signal.removeEventListener('abort', onAbort);
+        activeUploadXhrsRef.current.delete(xhr);
+        reject(new Error('Upload cancelled.'));
+      };
+
+      const formData = new FormData();
+      formData.append('audio', file);
+
+      xhr.open('POST', apiUrl('/api/upload'));
+      xhr.setRequestHeader('Authorization', authHeaders.Authorization);
+      xhr.send(formData);
+    });
+  };
+
   const sendBinaryChunk = async (
     uploadId: string,
     chunkIndex: number,
     chunkBlob: Blob,
-    uploadedBeforeChunk: number,
-    totalBytes: number,
+    onChunkBytesLoaded: (loaded: number) => void,
     signal: AbortSignal
   ): Promise<void> => {
     const authHeaders = await getAuthHeaders();
@@ -567,7 +641,7 @@ export default function App() {
       }
 
       const xhr = new XMLHttpRequest();
-      activeUploadXhrRef.current = xhr;
+      activeUploadXhrsRef.current.add(xhr);
 
       const onAbort = () => {
         xhr.abort();
@@ -575,37 +649,42 @@ export default function App() {
       signal.addEventListener('abort', onAbort, { once: true });
 
       xhr.upload.onprogress = (event) => {
-        if (event.lengthComputable && totalBytes > 0) {
-          const sent = uploadedBeforeChunk + event.loaded;
-          const pct = Math.min(96, Math.round((sent / totalBytes) * 96));
-          setUploadProgress(pct);
+        if (event.lengthComputable) {
+          onChunkBytesLoaded(Math.min(chunkBlob.size, event.loaded));
         }
       };
 
       xhr.onload = () => {
         signal.removeEventListener('abort', onAbort);
-        activeUploadXhrRef.current = null;
+        activeUploadXhrsRef.current.delete(xhr);
         if (xhr.status >= 200 && xhr.status < 300) {
+          onChunkBytesLoaded(chunkBlob.size);
           resolve();
           return;
         }
         try {
           const errPayload = JSON.parse(xhr.responseText) as { error?: string };
-          reject(new Error(errPayload.error || `Chunk upload failed with status ${xhr.status}`));
+          const err = new Error(errPayload.error || `Chunk upload failed with status ${xhr.status}`);
+          (err as Error & { status?: number }).status = xhr.status;
+          reject(err);
         } catch {
-          reject(new Error(`Chunk upload failed with status ${xhr.status}`));
+          const err = new Error(`Chunk upload failed with status ${xhr.status}`);
+          (err as Error & { status?: number }).status = xhr.status;
+          reject(err);
         }
       };
 
       xhr.onerror = () => {
         signal.removeEventListener('abort', onAbort);
-        activeUploadXhrRef.current = null;
-        reject(new Error('Network error while uploading audio chunk.'));
+        activeUploadXhrsRef.current.delete(xhr);
+        const err = new Error('Network error while uploading audio chunk.');
+        (err as Error & { retryable?: boolean }).retryable = true;
+        reject(err);
       };
 
       xhr.onabort = () => {
         signal.removeEventListener('abort', onAbort);
-        activeUploadXhrRef.current = null;
+        activeUploadXhrsRef.current.delete(xhr);
         reject(new Error('Upload cancelled.'));
       };
 
@@ -618,11 +697,54 @@ export default function App() {
     });
   };
 
+  const sendBinaryChunkWithRetry = async (
+    uploadId: string,
+    chunkIndex: number,
+    chunkBlob: Blob,
+    onChunkBytesLoaded: (loaded: number) => void,
+    signal: AbortSignal
+  ): Promise<void> => {
+    const MAX_ATTEMPTS = 3;
+    let lastErr: unknown;
+
+    for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+      if (signal.aborted) {
+        throw new Error('Upload cancelled.');
+      }
+      try {
+        await sendBinaryChunk(uploadId, chunkIndex, chunkBlob, onChunkBytesLoaded, signal);
+        return;
+      } catch (err) {
+        lastErr = err;
+        const status = (err as { status?: number })?.status;
+        const retryable =
+          Boolean((err as { retryable?: boolean })?.retryable) ||
+          status === 429 ||
+          status === 502 ||
+          status === 503 ||
+          status === 504;
+        if (!retryable || signal.aborted || attempt === MAX_ATTEMPTS - 1) {
+          throw err;
+        }
+        onChunkBytesLoaded(0);
+        await new Promise((resolve) => setTimeout(resolve, 750 * (attempt + 1)));
+      }
+    }
+
+    throw lastErr;
+  };
+
   const uploadFileToServer = async (
     file: File,
     signal: AbortSignal
   ): Promise<UploadApiResponse> => {
-    const CHUNK_SIZE_BYTES = 8 * 1024 * 1024; // 8 MB per chunk
+    const SINGLE_UPLOAD_THRESHOLD_BYTES = 14 * 1024 * 1024;
+    if (file.size <= SINGLE_UPLOAD_THRESHOLD_BYTES) {
+      return uploadSingleRequest(file, signal);
+    }
+
+    const CHUNK_SIZE_BYTES = 12 * 1024 * 1024; // 12 MB per chunk (safe under 16 MB server & 32 MB proxy limits)
+    const CHUNK_CONCURRENCY = 3;
     const initAuthHeaders = await getAuthHeaders();
 
     const initRes = await fetch(apiUrl('/api/upload/init'), {
@@ -636,6 +758,7 @@ export default function App() {
         originalName: file.name,
         mimeType: file.type,
         totalSize: file.size,
+        chunkSize: CHUNK_SIZE_BYTES,
       }),
     });
 
@@ -654,20 +777,45 @@ export default function App() {
 
     try {
       const totalChunks = Math.max(1, Math.ceil(file.size / CHUNK_SIZE_BYTES));
-      let offset = 0;
+      const loadedPerChunk = new Array<number>(totalChunks).fill(0);
+      let nextChunkIndex = 0;
 
-      for (let chunkIndex = 0; chunkIndex < totalChunks; chunkIndex += 1) {
-        if (signal.aborted) {
-          throw new Error('Upload cancelled.');
+      const updateCombinedProgress = () => {
+        let totalLoaded = 0;
+        for (const bytes of loadedPerChunk) {
+          totalLoaded += bytes;
         }
-        const end = Math.min(file.size, offset + CHUNK_SIZE_BYTES);
-        const chunkBlob = file.slice(offset, end);
-        await sendBinaryChunk(uploadId, chunkIndex, chunkBlob, offset, file.size, signal);
-        offset = end;
-        setUploadProgress(Math.min(96, Math.round((offset / file.size) * 96)));
-      }
+        setUploadProgress(Math.min(96, Math.round((totalLoaded / file.size) * 96)));
+      };
 
-      setUploadProgress(99);
+      const chunkWorker = async () => {
+        while (!signal.aborted) {
+          const chunkIndex = nextChunkIndex;
+          nextChunkIndex += 1;
+          if (chunkIndex >= totalChunks) return;
+
+          const start = chunkIndex * CHUNK_SIZE_BYTES;
+          const end = Math.min(file.size, start + CHUNK_SIZE_BYTES);
+          const chunkBlob = file.slice(start, end);
+
+          await sendBinaryChunkWithRetry(
+            uploadId,
+            chunkIndex,
+            chunkBlob,
+            (loaded) => {
+              loadedPerChunk[chunkIndex] = loaded;
+              updateCombinedProgress();
+            },
+            signal
+          );
+        }
+      };
+
+      await Promise.all(
+        Array.from({ length: Math.min(CHUNK_CONCURRENCY, totalChunks) }, () => chunkWorker())
+      );
+
+      setUploadProgress(98);
 
       const completeAuthHeaders = await getAuthHeaders();
       const completeRes = await fetch(apiUrl('/api/upload/complete'), {
@@ -718,7 +866,7 @@ export default function App() {
 
     abortControllerRef.current?.abort();
     uploadAbortControllerRef.current?.abort();
-    activeUploadXhrRef.current?.abort();
+    abortActiveUploads();
     if (session) {
       cleanupRemoteAndObjectUrl(session);
       setSession(null);
@@ -789,7 +937,7 @@ export default function App() {
   const handleResetWorkspace = (tokenOverride?: string) => {
     abortControllerRef.current?.abort();
     uploadAbortControllerRef.current?.abort();
-    activeUploadXhrRef.current?.abort();
+    abortActiveUploads();
     if (audioRef.current) {
       audioRef.current.pause();
     }

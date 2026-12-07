@@ -80,8 +80,10 @@ interface PendingChunkedUpload {
   canonicalMime: string;
   displayName: string;
   totalSize: number;
+  chunkSize: number;
+  totalChunks: number;
   receivedBytes: number;
-  expectedChunkIndex: number;
+  receivedChunks: Map<number, number>;
   createdAt: number;
 }
 
@@ -316,13 +318,16 @@ async function uploadTempFileToGeminiFiles(
   });
 
   const pollDeadline = Date.now() + 180_000;
+  let pollAttempt = 0;
   while (uploaded.state === 'PROCESSING') {
     if (Date.now() > pollDeadline) {
       throw Object.assign(new Error('Timed out waiting for Gemini Files API to process audio.'), {
         statusCode: 504,
       });
     }
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    const pollDelayMs = pollAttempt < 10 ? 600 : 1200;
+    pollAttempt += 1;
+    await new Promise((resolve) => setTimeout(resolve, pollDelayMs));
     if (!uploaded.name) break;
     uploaded = await ai.files.get({ name: uploaded.name });
   }
@@ -395,6 +400,7 @@ async function startServer() {
         'Content-Type, Authorization, X-Requested-With, X-Upload-Id, X-Chunk-Index, X-Goog-Upload-Protocol, X-Goog-Upload-Command, X-Goog-Upload-Offset, X-Goog-Upload-Header-Content-Length, X-Goog-Upload-Header-Content-Type'
       );
       res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Max-Age', '86400');
     }
 
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -409,6 +415,19 @@ async function startServer() {
     next();
   });
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/favicon.ico', (_req: Request, res: Response) => {
+    const prodIcon = path.resolve(process.cwd(), 'dist', 'assets', 'aistudio', 'Qalam_f7b9b741.png');
+    const devIcon = path.resolve(process.cwd(), 'public', 'assets', 'aistudio', 'Qalam_f7b9b741.png');
+    const iconPath = fs.existsSync(prodIcon) ? prodIcon : devIcon;
+    if (fs.existsSync(iconPath)) {
+      res.type('image/png');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+      res.sendFile(iconPath);
+      return;
+    }
+    res.status(204).end();
+  });
 
   // Chunked upload Step 1: Initialize upload session
   app.post('/api/upload/init', requireFirebaseAuth, async (req: AuthenticatedRequest, res: Response) => {
@@ -456,6 +475,13 @@ async function startServer() {
         return;
       }
 
+      const rawChunkSize = Number(req.body?.chunkSize);
+      const chunkSize =
+        Number.isInteger(rawChunkSize) && rawChunkSize > 0 && rawChunkSize <= MAX_CHUNK_SIZE_BYTES
+          ? rawChunkSize
+          : 12 * 1024 * 1024;
+      const totalChunks = Math.max(1, Math.ceil(totalSize / chunkSize));
+
       const uploadId = crypto.randomUUID();
       const ext = path.extname(originalName).toLowerCase();
       const safeExt = ALLOWED_EXTENSION_MIME[ext] ? ext : '.audio';
@@ -475,19 +501,21 @@ async function startServer() {
         canonicalMime,
         displayName: safeDisplayName,
         totalSize,
+        chunkSize,
+        totalChunks,
         receivedBytes: 0,
-        expectedChunkIndex: 0,
+        receivedChunks: new Map<number, number>(),
         createdAt: Date.now(),
       });
 
-      res.json({ uploadId });
+      res.json({ uploadId, chunkSize, totalChunks });
     } catch (err) {
       const { status, message } = parseErrorStatusAndMessage(err);
       res.status(status).json({ error: message });
     }
   });
 
-  // Chunked upload Step 2: Receive sequential raw binary chunk (<= 16 MB, avoids proxy 413)
+  // Chunked upload Step 2: Receive parallel positional raw binary chunk (<= 16 MB, avoids proxy 413)
   app.post(
     '/api/upload/chunk',
     requireFirebaseAuth,
@@ -515,9 +543,9 @@ async function startServer() {
           return;
         }
 
-        if (chunkIndex !== session.expectedChunkIndex) {
-          res.status(409).json({
-            error: `Unexpected chunk index ${chunkIndex}; expected ${session.expectedChunkIndex}.`,
+        if (chunkIndex >= session.totalChunks) {
+          res.status(400).json({
+            error: `Chunk index ${chunkIndex} is out of bounds for ${session.totalChunks} chunks.`,
           });
           return;
         }
@@ -533,20 +561,32 @@ async function startServer() {
           return;
         }
 
-        if (session.receivedBytes + chunkBuffer.length > session.totalSize) {
-          pendingChunkedUploads.delete(uploadId);
-          await safeUnlink(session.tempFilePath);
-          res.status(413).json({ error: 'Uploaded bytes exceed declared file size.' });
+        const offset = chunkIndex * session.chunkSize;
+        const expectedChunkBytes = Math.min(session.chunkSize, session.totalSize - offset);
+        if (chunkBuffer.length !== expectedChunkBytes) {
+          res.status(400).json({
+            error: `Unexpected chunk size (${chunkBuffer.length} bytes; expected ${expectedChunkBytes}).`,
+          });
           return;
         }
 
-        await fs.promises.appendFile(session.tempFilePath, chunkBuffer);
-        session.receivedBytes += chunkBuffer.length;
-        session.expectedChunkIndex += 1;
+        const handle = await fs.promises.open(session.tempFilePath, 'r+');
+        try {
+          await handle.write(chunkBuffer, 0, chunkBuffer.length, offset);
+        } finally {
+          await handle.close();
+        }
+
+        session.receivedChunks.set(chunkIndex, chunkBuffer.length);
+        let totalReceived = 0;
+        for (const bytes of session.receivedChunks.values()) {
+          totalReceived += bytes;
+        }
+        session.receivedBytes = totalReceived;
 
         res.json({
           receivedBytes: session.receivedBytes,
-          expectedChunkIndex: session.expectedChunkIndex,
+          receivedChunkCount: session.receivedChunks.size,
         });
       } catch (err) {
         const { status, message } = parseErrorStatusAndMessage(err);
@@ -575,7 +615,10 @@ async function startServer() {
     pendingChunkedUploads.delete(uploadId);
 
     try {
-      if (session.receivedBytes !== session.totalSize) {
+      if (
+        session.receivedChunks.size !== session.totalChunks ||
+        session.receivedBytes !== session.totalSize
+      ) {
         throw Object.assign(
           new Error(
             `Upload incomplete (${session.receivedBytes} of ${session.totalSize} bytes received).`
